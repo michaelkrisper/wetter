@@ -314,6 +314,7 @@ h2 {
   min-height: 120px;
   margin: 4px -14px 0;
   overflow: hidden;
+  position: relative;
   touch-action: none;
   cursor: grab;
   outline: none;
@@ -369,9 +370,17 @@ h2 {
   stop-color: rgb(71 85 105);
 }
 
-/* Clouds sway, wider and faster in more wind; every other puff the other way.
-   Like the rain and the gusts only once the start is done (main.js adds
-   .is-animated), as these animations repaint the chart every frame. */
+/* The chart's moving parts are SVGs of their own, stacked over the sky
+   (chart.js), and move or fade only as a whole: transform and opacity, which the
+   compositor animates without repainting the chart. Only once the start is done
+   (main.js adds .is-animated). */
+.c-layer {
+  position: absolute;
+  top: 0;
+  pointer-events: none;
+}
+
+/* Clouds sway, wider and faster in more wind; every other puff the other way. */
 .is-animated .c-sway {
   animation: c-sway-0 7s ease-in-out infinite alternate;
 }
@@ -417,8 +426,8 @@ h2 {
   }
 }
 
-/* Drops and flakes move down along their lines: the dash offset runs one
-   dash period. */
+/* Drops and flakes are dashes on lines; their layer falls one dash period
+   (FALL in chart.js) along the lines, `--fall`, and starts over. */
 .c-drop,
 .c-flake {
   fill: none;
@@ -434,77 +443,66 @@ h2 {
   stroke-dasharray: 0 9;
 }
 
-.is-animated .c-drop {
-  animation: c-rain 0.25s linear infinite;
+.is-animated .c-drop-fall {
+  animation: c-fall 0.25s linear infinite;
 }
 
-.is-animated .c-flake {
-  animation: c-snow 1s linear infinite;
+.is-animated .c-flake-fall {
+  animation: c-fall 1s linear infinite;
 }
 
-@keyframes c-rain {
-  from {
-    stroke-dashoffset: 15;
-  }
+@keyframes c-fall {
   to {
-    stroke-dashoffset: 0;
+    transform: var(--fall);
   }
 }
 
-@keyframes c-snow {
-  from {
-    stroke-dashoffset: 9;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
-}
-
-/* A gust is drawn on along its path and wiped off again, then rests. The dash
-   is longer than the longest gust (GUSTS in chart.js). */
+/* A gust fades in, drifts with the wind and fades out, then rests. */
 .c-gust {
   fill: none;
   stroke: rgb(148 163 184 / 0.9);
   stroke-linecap: round;
   stroke-width: 1.4;
-  stroke-dasharray: 56 56;
 }
 
 .c-gust-2 {
   stroke-width: 1.8;
 }
 
-.is-animated .c-gust {
-  animation: c-gust 2.6s linear infinite;
+.is-animated .c-blow {
+  animation: c-blow 2.6s linear infinite;
 }
 
-.is-animated .c-gust-2 {
+.is-animated .c-blow-2 {
   animation-duration: 1.4s;
 }
 
-.is-animated .c-gust-alt {
+.is-animated .c-blow-alt {
   animation-delay: -1.3s;
 }
 
-.is-animated .c-gust-2.c-gust-alt {
+.is-animated .c-blow-2.c-blow-alt {
   animation-delay: -0.7s;
 }
 
-@keyframes c-gust {
+@keyframes c-blow {
   from {
-    stroke-dashoffset: 56;
+    opacity: 0;
+    transform: translateX(-6px);
   }
-  70%,
+  25%,
+  50% {
+    opacity: 1;
+  }
+  75%,
   to {
-    stroke-dashoffset: -56;
+    opacity: 0;
+    transform: translateX(8px);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .is-animated .c-sway,
-  .is-animated .c-drop,
-  .is-animated .c-flake,
-  .is-animated .c-gust {
+  .is-animated .c-layer {
     animation: none;
   }
 }
