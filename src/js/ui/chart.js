@@ -14,6 +14,7 @@ const HOUR = 3_600_000;
 const SPAN = { now: 12 * HOUR, day: 24 * HOUR };
 const LEAD = HOUR; // the default view starts one hour before now
 const PAD = { top: 18, bottom: 36 };
+const LAYER_PAD = 16; // px beyond both sides of the chart, see draw()
 // Along the top: the wind row, the UV suns below it, then the cloud band.
 const SUN_Y = 22;
 const CLOUD_TOP = 30;
@@ -106,8 +107,10 @@ function skyStops(daylight, from, until, x, night, day) {
 // same scale the bars had) and as opaque as the probability. A wet hour without
 // cover still gets clouds. The puffs sway, faster and wider in more wind; from a
 // fresh breeze on they stretch, the rain slants and grey gusts sweep through and
-// curl, bigger and faster in strong wind. Animated in CSS (transforms and dash
-// offsets of a few grouped paths), no masks or filters.
+// curl, bigger and faster in strong wind. No masks or filters. Everything that
+// moves is a layer of its own (an SVG stacked between sky and curve, see
+// draw()) that CSS moves or fades as a whole, which the compositor does without
+// repainting the chart: one per sway, per rain or snow slant and per gust beat.
 function cloudSvg({ sky, bars }, daylight, x, hourPx, ground) {
   const isDay = (t) => daylight.some(([rise, set]) => t >= rise && t < set);
   const puffs = new Map();
@@ -116,7 +119,7 @@ function cloudSvg({ sky, bars }, daylight, x, hourPx, ground) {
     const wet = wetAt(bars, time);
     const level = windLevel(wind);
     if (level) {
-      const key = `c-gust c-gust-${level}${Math.round(time / HOUR) % 2 ? ' c-gust-alt' : ''}`;
+      const key = `${level}${Math.round(time / HOUR) % 2 ? ' c-blow-alt' : ''}`;
       append(gusts, key, gustPath(time, level, x, hourPx));
     }
     const c = Math.max(cloud ?? 0, wet ? 70 : 0) / 100;
@@ -125,34 +128,47 @@ function cloudSvg({ sky, bars }, daylight, x, hourPx, ground) {
     puffsSvg(puffs, time, c, isDay(time) ? cls : `${cls}-night`, level, x, hourPx);
   }
   // Rain first, so it comes out of the cloud.
-  let svg = rainSvg(sky, bars, x, hourPx, ground);
-  for (const [cls, group] of puffs) svg += `<g class="${cls}">${group}</g>`;
-  for (const [cls, d] of gusts) svg += `<path class="${cls}" d="${d}"/>`;
-  if (!svg) return { defs: '', svg: '' };
+  const layers = rainLayers(sky, bars, x, hourPx, ground);
+  for (const [cls, body] of puffs) layers.push({ cls, body });
+  for (const [key, d] of gusts) {
+    layers.push({ cls: `c-blow c-blow-${key}`, body: `<path class="c-gust c-gust-${key[0]}" d="${d}"/>` });
+  }
+  if (!layers.length) return { defs: '', layers };
   const puff = (id) =>
     `<radialGradient id="${id}"><stop offset="0" class="${id}" stop-opacity=".95"/><stop offset=".55" class="${id}" stop-opacity=".7"/><stop offset="1" class="${id}" stop-opacity="0"/></radialGradient>`;
   return {
     defs: ['c-puff-day', 'c-puff-day-night', 'c-puff-rain', 'c-puff-rain-night'].map(puff).join(''),
-    svg,
+    layers,
   };
 }
 
 const append = (map, key, svg) => map.set(key, (map.get(key) ?? '') + svg);
 
-// One path per look instead of an element per drop.
-function rainSvg(sky, bars, x, hourPx, ground) {
-  const paths = new Map();
+// One layer per kind and slant, which falls one dash period along its lines
+// (`--fall`, the dash patterns in styles.css), and in it one path per opacity
+// instead of an element per drop.
+const FALL = { 'c-drop': 15, 'c-flake': 9 };
+
+function rainLayers(sky, bars, x, hourPx, ground) {
+  const layers = new Map();
   for (const bar of bars) {
     if (bar.rate < WET_MM) continue;
-    const key = `${dropClass(bar)} ${rainOpacity(bar.prob).toFixed(1)}`;
-    append(paths, key, rainPath(bar, windAt(sky, bar), x, hourPx, ground));
+    const [slope, d] = rainPath(bar, windAt(sky, bar), x, hourPx, ground);
+    const key = `${dropClass(bar)} ${slope}`;
+    if (!layers.has(key)) layers.set(key, new Map());
+    append(layers.get(key), rainOpacity(bar.prob).toFixed(1), d);
   }
-  let svg = '';
-  for (const [key, d] of paths) {
-    const [cls, opacity] = key.split(' ');
-    svg += `<path class="${cls}" d="${d}" opacity="${opacity}"/>`;
-  }
-  return svg;
+  return [...layers].map(([key, paths]) => {
+    const [cls, slope] = key.split(' ');
+    const period = FALL[cls];
+    let body = '';
+    for (const [opacity, d] of paths) body += `<path class="${cls}" d="${d}" opacity="${opacity}"/>`;
+    return {
+      cls: `c-fall ${cls}-fall`,
+      body,
+      style: `--fall:translate(${f1(slope * period)}px,${period}px)`,
+    };
+  });
 }
 
 const dropClass = (bar) => (bar.type === 'snow' ? 'c-flake' : 'c-drop');
@@ -184,29 +200,35 @@ function puffsSvg(groups, time, c, cls, gust, x, hourPx) {
 }
 
 // Straight lines a few pixels apart across the interval (closer the heavier),
-// along which the dashes or dots fall (CSS). Each starts a random bit up inside
-// the cloud, so the drops do not fall in rows. In wind the column leans, at most
-// a little over half an hour, so the rain stays at its time.
+// along which the dashes or dots fall. Each starts a random bit up inside the
+// cloud, so the drops do not fall in rows, and ends a dash period early, as the
+// layer moves down by one. In wind the column leans, at most a little over half
+// an hour, so the rain stays at its time; in SLANTS steps (rounded down), each a
+// layer.
+const SLANTS = [0.8, 0.4, 0.2, 0.1, 0.05, 0.025];
+
 function rainPath(bar, wind, x, hourPx, ground) {
   const s = rainScale(bar.rate);
   const bottom = RAIN_TOP + s * (ground - RAIN_TOP);
+  const depth = Math.max(1, bottom - RAIN_TOP);
+  const end = bottom - FALL[dropClass(bar)];
   const left = x(bar.start);
   const width = x(bar.end) - left;
-  const lean = Math.min(Math.min(0.8, (wind ?? 0) / 60) * (bottom - RAIN_TOP), hourPx * 0.6);
-  const slope = lean / Math.max(1, bottom - RAIN_TOP);
+  const lean = Math.min(Math.min(0.8, (wind ?? 0) / 60) * depth, hourPx * 0.6);
+  const slope = SLANTS.find((step) => step <= lean / depth) ?? 0;
   const t = bar.start / HOUR;
   let d = '';
   for (let i = 0, n = Math.max(1, Math.round(width / (9 - 5 * s))); i < n; i++) {
     const top = RAIN_TOP - hash(t + i * 0.43 + 0.3) * 15;
     const mid = left + ((i + hash(t + i * 0.61 + 0.9)) / n) * width;
-    const x0 = mid - lean / 2 - slope * (RAIN_TOP - top);
-    d += `M${f1(x0)} ${f1(top)}l${f1(slope * (bottom - top))} ${f1(bottom - top)}`;
+    const x0 = mid - (slope * depth) / 2 - slope * (RAIN_TOP - top);
+    d += `M${f1(x0)} ${f1(top)}l${f1(slope * (end - top))} ${f1(end - top)}`;
   }
-  return d;
+  return [slope, d];
 }
 
-// A streak that ends in a curl, drawn on and wiped off along its length (CSS).
-// The strong-wind one is bigger; both stay within the 56 px dash in styles.css.
+// A streak that ends in a curl, which fades in and out while drifting (CSS).
+// The strong-wind one is bigger.
 const GUSTS = [null, { len: 14, r: 3.5 }, { len: 24, r: 6 }];
 
 function gustPath(time, level, x, hourPx) {
@@ -397,8 +419,8 @@ export function createChart(el, { onSelect, onView }) {
   const clampStart = (t) => Math.min(maxStart(), Math.max(view.timeline.from, t));
 
   function applyScroll() {
-    const group = el.querySelector('.c-scroll');
-    if (group) group.setAttribute('transform', `translate(${f1(-x(viewStart))} 0)`);
+    const shift = `translate(${f1(-x(viewStart))} 0)`;
+    for (const group of el.querySelectorAll('.c-scroll')) group.setAttribute('transform', shift);
   }
 
   function setStart(t) {
@@ -514,6 +536,11 @@ export function createChart(el, { onSelect, onView }) {
     const { midnights, labels } = axisSvg(timeline, layout);
 
     const nowX = x(now);
+    // The sky below, the moving layers in between (wider than the chart, so
+    // nothing ends inside it as they move), the curve and the labels on top;
+    // the defs here serve them all.
+    const layer = ({ cls, body, style = '' }) =>
+      `<svg class="c-layer ${cls}" style="left:${-LAYER_PAD}px;${style}" width="${w + 2 * LAYER_PAD}" height="${h}" viewBox="${-LAYER_PAD} 0 ${w + 2 * LAYER_PAD} ${h}" aria-hidden="true"><g class="c-scroll">${body}</g></svg>`;
     el.innerHTML = `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-hidden="true">
 <defs>
 <linearGradient id="c-line" gradientUnits="userSpaceOnUse" x1="0" x2="0" y1="${f1(tempTop)}" y2="${f1(tempBottom)}">${stops}</linearGradient>
@@ -527,7 +554,11 @@ ${clouds.defs}
 <clipPath id="c-clip"><rect x="0" y="0" width="${f1(x(until))}" height="${plotBottom}"/></clipPath>
 </defs>
 <g class="c-scroll">
-${sky}<rect fill="url(#c-sky-fade)" x="0" y="0" width="${f1(x(until))}" height="${fadeH}"/>${clouds.svg}${uvSunsSvg(timeline.uv, x, HOUR * scale)}${midnights}
+${sky}<rect fill="url(#c-sky-fade)" x="0" y="0" width="${f1(x(until))}" height="${fadeH}"/>
+</g>
+</svg>${clouds.layers.map(layer).join('')}${layer({
+      cls: 'c-top',
+      body: `${uvSunsSvg(timeline.uv, x, HOUR * scale)}${midnights}
 <g clip-path="url(#c-clip)"><g class="c-curve">
 <path d="${area}" fill="url(#c-area)"/>
 <path class="c-temp" d="${line}" stroke="url(#c-line)" vector-effect="non-scaling-stroke"/>
@@ -536,9 +567,8 @@ ${sky}<rect fill="url(#c-sky-fade)" x="0" y="0" width="${f1(x(until))}" height="
 ${amountLabels(spells, layout)}${extremesSvg(points, xy, days)}${windSvg(timeline.sky, x, timezone)}${labels}
 <line class="c-now" x1="${f1(nowX)}" x2="${f1(nowX)}" y1="${plotTop - 2}" y2="${plotBottom}"/>
 <text class="c-label c-now-label" x="${f1(nowX)}" y="${h - 4}" text-anchor="middle">jetzt</text>
-<g class="c-marker" hidden><line y1="0" y2="${plotBottom}"/><circle r="4.5"/></g>
-</g>
-</svg>`;
+<g class="c-marker" hidden><line y1="0" y2="${plotBottom}"/><circle r="4.5"/></g>`,
+    })}`;
     if (follow) viewStart = now - LEAD;
     setStart(viewStart);
     refit(true);
