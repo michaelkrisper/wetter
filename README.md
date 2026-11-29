@@ -8,9 +8,6 @@ together from several weather services into one continuous forecast.
 [![Version](https://img.shields.io/github/v/tag/michaelkrisper/wetter?sort=semver&label=version)](https://github.com/michaelkrisper/wetter/releases)
 [![Node.js](https://img.shields.io/badge/node-26-339933?logo=nodedotjs&logoColor=white)](.nvmrc)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Live demo](https://img.shields.io/badge/demo-wetter.krisperapps.de-2ea44f)](https://wetter.krisperapps.de/)
-
-**Live demo: [wetter.krisperapps.de](https://wetter.krisperapps.de/)**
 
 The user interface is in German.
 
@@ -84,7 +81,7 @@ All services are free and keyless. Data © their providers, see
 
 ## Install
 
-Open <https://wetter.krisperapps.de/> on your phone and add it to
+Open the app on your phone and add it to
 the home screen (Safari: *Share → Add to Home Screen*, Chrome: *Install app*).
 Allow location access to get the forecast for where you are; without it the
 app shows Graz.
@@ -150,7 +147,7 @@ the [Open-Meteo model](https://open-meteo.com/en/docs) and the nowcast order.
 ## Deployment
 
 Every push and pull request runs lint and tests; pushes to `main` then publish
-`src/` to <https://wetter.krisperapps.de/> via [GitHub Actions](.github/workflows/deploy.yml), but
+`src/` via [GitHub Actions](.github/workflows/deploy.yml), but
 only if the checks passed. The workflow stamps the commit
 hash into `sw.js`, so installed apps pick up the new version on their next
 start, and finishes with a smoke test against the live site.
